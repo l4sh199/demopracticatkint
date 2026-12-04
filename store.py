@@ -37,3 +37,18 @@ def checkout(db, client, cart):
             db.execute("""INSERT INTO lines SELECT ?,s.id,?,p.price FROM stock s
                           JOIN catalog p USING(article) WHERE s.id=?""", (number, quantity, item))
     return number
+
+
+def remove(db, number, item=None):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute("""SELECT stock_id,qty FROM lines WHERE order_id=?
+                             AND (? IS NULL OR stock_id=?)""", (number, item, item)).fetchall()
+        for row in rows:
+            db.execute("UPDATE stock SET available=available+? WHERE id=?", (row["qty"], row["stock_id"]))
+        if item is None:
+            db.execute("DELETE FROM orders WHERE id=?", (number,))
+        else:
+            db.execute("DELETE FROM lines WHERE order_id=? AND stock_id=?", (number, item))
+            db.execute("""DELETE FROM orders WHERE id=? AND NOT EXISTS
+                          (SELECT 1 FROM lines WHERE order_id=?)""", (number, number))

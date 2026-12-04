@@ -1,6 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
-from store import ROOT, CLIENT, connect, checkout, money
+from datetime import date
+from store import ROOT, CLIENT, connect, checkout, remove, money
 
 GREEN = "#24684D"
 PALE = "#E5F1EA"
@@ -88,6 +89,8 @@ class Shop:
         self.page("Каталог снаряжения")
         if self.user:
             button(self.bar, f"Корзина ({sum(self.cart.values())})", self.basket)
+            if self.user["role"] != CLIENT:
+                button(self.bar, "Заказы", self.orders)
             button(self.bar, "Выйти", self.logout)
             filters = tk.Frame(self.body, bg="white")
             filters.pack(fill="x", pady=5)
@@ -209,11 +212,26 @@ class Shop:
             tree.insert("", "end", iid=item, values=(p["name"], p["variant"], qty, money(p["price"]), money(p["price"] * qty)))
         label(self.body, "Итого  " + money(total), font=("Arial", 14, "bold")).pack(anchor="e")
         client = self.user["login"]
+        if self.user["role"] != CLIENT:
+            users = list(self.db.execute("SELECT * FROM users WHERE role=? ORDER BY name", (CLIENT,)))
+            label(self.body, "Покупатель").pack(anchor="w")
+            box = ttk.Combobox(self.body, values=[u["name"] for u in users], state="readonly", width=38)
+            box.pack(anchor="w")
+            box.set("Выберите покупателя")
         def confirm():
-            number = checkout(self.db, client, self.cart)
+            target = client
+            if self.user["role"] != CLIENT:
+                if box.current() < 0:
+                    raise ValueError("Выберите покупателя для заказа.")
+                target = users[box.current()]["login"]
+            number = checkout(self.db, target, self.cart)
             self.cart.clear()
             messagebox.showinfo("Заказ оформлен", f"Номер заказа {number}")
-            self.catalog()
+            if self.user["role"] == CLIENT:
+                self.catalog()
+            else:
+                self.orders()
+
         def change():
             item = self.selected(tree)
             value = simpledialog.askstring("Количество", "Новое количество", initialvalue=str(self.cart[item]))
@@ -230,6 +248,68 @@ class Shop:
         button(self.bar, "Изменить количество", change)
         button(self.bar, "Убрать позицию", drop)
         button(self.bar, "Подтвердить заказ", confirm)
+
+    def orders(self):
+        self.page("Заказы", self.catalog)
+        tree = self.table([("Номер", 80), ("Дата", 120), ("Покупатель", 320)])
+        for r in self.db.execute("SELECT id,day,name FROM orders JOIN users ON login=client ORDER BY id DESC"):
+            tree.insert("", "end", iid=r["id"], values=tuple(r))
+        def open_order():
+            self.order(self.selected(tree))
+        def delete():
+            number = self.selected(tree)
+            if messagebox.askyesno("Удаление заказа", f"Удалить заказ {number} и вернуть товары на склад?"):
+                remove(self.db, number)
+                self.orders()
+        tree.bind("<Double-1>", lambda _: open_order())
+        button(self.bar, "Состав заказа", open_order)
+        button(self.bar, "Добавить заказ", self.catalog)
+        button(self.bar, "Удалить заказ", delete)
+
+    def order(self, number):
+        order = self.db.execute("SELECT day,name FROM orders JOIN users ON login=client WHERE id=?", (number,)).fetchone()
+        self.page(f"Заказ № {number}", self.orders)
+        label(self.body, order["day"] + "   " + order["name"]).pack(anchor="w")
+        tree = self.table([("Модель", 160), ("Производитель", 125), ("Исполнение", 95),
+                           ("Кол-во", 50), ("Цена", 80), ("Сумма", 95)])
+        total = 0
+        for r in self.db.execute("""SELECT l.*,p.name,p.maker,s.variant FROM lines l
+                                  JOIN stock s ON s.id=l.stock_id JOIN products p USING(article)
+                                  WHERE order_id=?""", (number,)):
+            subtotal = r["qty"] * r["price"]
+            total += subtotal
+            tree.insert("", "end", iid=r["stock_id"], values=(r["name"], r["maker"], r["variant"],
+                                                              r["qty"], money(r["price"]), money(subtotal)))
+        label(self.body, "Итого  " + money(total), font=("Arial", 14, "bold")).pack(anchor="e")
+        if self.user["role"] != "Администратор":
+            return
+        def edit_date():
+            value = simpledialog.askstring("Дата заказа", "Введите дату в формате ГГГГ-ММ-ДД", initialvalue=order["day"])
+            if value is None:
+                return
+            try:
+                day = date.fromisoformat(value)
+                if day.isoformat() != value:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Укажите существующую дату в формате ГГГГ-ММ-ДД.") from None
+            with self.db:
+                self.db.execute("UPDATE orders SET day=? WHERE id=?", (value, number))
+            self.order(number)
+        def drop():
+            item = self.selected(tree)
+            prompt = "Удалить позицию и вернуть товар на склад?"
+            if len(tree.get_children()) == 1:
+                prompt = "Это последняя позиция. Удалить заказ и вернуть товар на склад?"
+            if messagebox.askyesno("Удаление позиции", prompt):
+                remove(self.db, number, item)
+                if self.db.execute("SELECT 1 FROM orders WHERE id=?", (number,)).fetchone():
+                    self.order(number)
+                else:
+                    self.orders()
+        button(self.bar, "Изменить дату", edit_date)
+        button(self.bar, "Удалить позицию", drop)
+
 
 if __name__ == "__main__":
     root = tk.Tk()
